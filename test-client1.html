@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Chat Test — johndoe 1</title>
+  <style>
+    body { font-family: sans-serif; max-width: 640px; margin: 2rem auto; padding: 0 1rem; }
+    #status { margin-bottom: 1rem; color: #555; font-size: 0.9rem; line-height: 1.4; }
+    #messages { border: 1px solid #ddd; border-radius: 8px; padding: 1rem; min-height: 200px; margin-bottom: 1rem; background: #fafafa; }
+    .message { margin-bottom: 0.5rem; padding: 0.4rem 0.6rem; border-radius: 6px; }
+    .message.mine { background: #dbeafe; text-align: right; }
+    .message.theirs { background: #f3f4f6; }
+    .message .meta { font-size: 0.75rem; color: #666; margin-bottom: 0.15rem; }
+    form { display: flex; gap: 0.5rem; }
+    input[type="text"] { flex: 1; padding: 0.5rem; }
+    button { padding: 0.5rem 1rem; cursor: pointer; }
+    button:disabled { cursor: not-allowed; opacity: 0.6; }
+  </style>
+</head>
+<body>
+  <h1>Chat Test Client 2</h1>
+  <div id="status">Connecting...</div>
+  <div id="messages"></div>
+
+  <form id="send-form">
+    <input id="message-input" type="text" placeholder="Type a message..." disabled />
+    <button id="send-btn" type="submit" disabled>Send</button>
+  </form>
+
+  <script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
+  <script>
+    const TOKEN = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ1c2VySWQiOiIxMWMwNWZjMS1hMDQ0LTQwNDktYTg2MS0zZWI1MmJjNmE0NjciLCJ1c2VybmFtZSI6ImpvaG5kb2UgMSIsImlhdCI6MTc4MTY3ODA1NywiZXhwIjoxNzgyMjgyODU3fQ.ZjQaA4DjgPslQ6TftOsyzGrKBDfZXwpKLr8i8wxgxK0';
+    const ROOM_ID = '726231f2-eeed-47a3-8f16-8cc437c5be86';
+    const SERVER_URL = 'http://localhost:3001';
+
+    function decodeJwt(token) {
+      const payload = token.split('.')[1];
+      return JSON.parse(atob(payload.replace(/-/g, '+').replace(/_/g, '/')));
+    }
+
+    const { userId: MY_USER_ID, username: MY_USERNAME } = decodeJwt(TOKEN);
+
+    const statusEl = document.getElementById('status');
+    const messagesEl = document.getElementById('messages');
+    const sendForm = document.getElementById('send-form');
+    const messageInput = document.getElementById('message-input');
+    const sendBtn = document.getElementById('send-btn');
+
+    let joined = false;
+
+    console.log('[client] identity', { myUserId: MY_USER_ID, myUsername: MY_USERNAME });
+
+    const socket = io(SERVER_URL, {
+      auth: { token: TOKEN }
+    });
+
+    function setReady(ready) {
+      joined = ready;
+      messageInput.disabled = !ready;
+      sendBtn.disabled = !ready;
+    }
+
+    function isMyMessage(msg) {
+      return msg.senderId === MY_USER_ID;
+    }
+
+    function logMessage(msg, source) {
+      const mine = isMyMessage(msg);
+      console.log(
+        mine ? `[${source}] SENT by you` : `[${source}] RECEIVED from ${msg.username}`,
+        {
+          content: msg.content,
+          senderId: msg.senderId,
+          yourUserId: MY_USER_ID,
+          isMine: mine,
+        }
+      );
+    }
+
+    function appendMessage(msg) {
+      const mine = isMyMessage(msg);
+      const el = document.createElement('div');
+      el.className = `message ${mine ? 'mine' : 'theirs'}`;
+
+      const meta = document.createElement('div');
+      meta.className = 'meta';
+      meta.textContent = mine
+        ? 'You (sent)'
+        : `${msg.username} (received) · senderId: ${msg.senderId.slice(0, 8)}…`;
+
+      const body = document.createElement('div');
+      body.textContent = msg.content;
+
+      el.appendChild(meta);
+      el.appendChild(body);
+      messagesEl.appendChild(el);
+      messagesEl.scrollTop = messagesEl.scrollHeight;
+    }
+
+    statusEl.textContent = `You: ${MY_USERNAME} (${MY_USER_ID}) · Connecting...`;
+
+    socket.on('connect', () => {
+      statusEl.textContent = `You: ${MY_USERNAME} · Connected (${socket.id}) · Joining room...`;
+      console.log('[socket] connected', { socketId: socket.id, myUserId: MY_USER_ID });
+      socket.emit('room:join', { roomId: ROOM_ID });
+    });
+
+    socket.on('room:joined', (data) => {
+      statusEl.textContent = `You: ${MY_USERNAME} · Joined room · Online: ${data.onlineMembers.length}`;
+      setReady(true);
+      console.log('[room] joined', { roomId: ROOM_ID, messageCount: data.messages.length, onlineMembers: data.onlineMembers });
+
+      messagesEl.innerHTML = '';
+      data.messages.forEach((msg) => {
+        logMessage(msg, 'history');
+        appendMessage(msg);
+      });
+    });
+
+    socket.on('message:new', (msg) => {
+      logMessage(msg, 'live');
+      appendMessage(msg);
+    });
+
+    socket.on('presence:update', (data) => {
+      console.log('[presence]', data.userId === MY_USER_ID ? 'You' : data.userId, data.status);
+    });
+
+    socket.on('error', (err) => {
+      statusEl.textContent = `Error: ${err.message || JSON.stringify(err)}`;
+      console.error('[socket] error', err);
+    });
+
+    socket.on('disconnect', (reason) => {
+      statusEl.textContent = `Disconnected: ${reason}`;
+      console.log('[socket] disconnected', reason);
+      setReady(false);
+    });
+
+    sendForm.addEventListener('submit', (event) => {
+      event.preventDefault();
+
+      const content = messageInput.value.trim();
+      if (!joined || !content) return;
+
+      const payload = {
+        roomId: ROOM_ID,
+        content,
+        idempotencyKey: crypto.randomUUID()
+      };
+
+      console.log('[send] emitting message:send', { ...payload, yourUserId: MY_USER_ID });
+      socket.emit('message:send', payload);
+      messageInput.value = '';
+    });
+  </script>
+</body>
+</html>
